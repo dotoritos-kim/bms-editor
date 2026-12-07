@@ -64,3 +64,64 @@ export function gridStepAt(
   const divisions = gridSnapOverrides?.get(measure) ?? gridSnap;
   return divisions > 0 ? beats / divisions : 4 / gridSnap;
 }
+
+/** First beat of `measure` (running sum of real measure lengths, #xxx02). */
+export function measureStartBeat(measure: number, timeSignatures?: Map<number, number>): number {
+  let start = 0;
+  for (let m = 0; m < measure && m < MAX_MEASURE_INDEX; m++) {
+    const beats = 4 * (timeSignatures?.get(m) ?? 1.0);
+    if (beats > 0) start += beats;
+  }
+  return start;
+}
+
+/**
+ * Beat of a BMS measure/fraction position (fraction of that measure's real
+ * length). `measure * 4 + fraction * 4` is only right while every measure
+ * before it is 4/4.
+ */
+export function measureFractionToBeat(
+  measure: number,
+  fraction: number,
+  timeSignatures?: Map<number, number>,
+): number {
+  const beats = 4 * (timeSignatures?.get(measure) ?? 1.0);
+  return measureStartBeat(measure, timeSignatures) + fraction * (beats > 0 ? beats : 4);
+}
+
+/** First grid line strictly after `beat` on the drawn (per-measure) grid. */
+export function nextGridLineAfter(
+  beat: number,
+  gridSnap: number,
+  timeSignatures?: Map<number, number>,
+  gridSnapOverrides?: Map<number, number>,
+): number {
+  const EPS = 1e-9;
+  const { measure, start, beats } = measureSpanAt(Math.max(0, beat), timeSignatures);
+  const divisions = gridSnapOverrides?.get(measure) ?? gridSnap;
+  if (!(divisions > 0)) return beat + 4 / (gridSnap > 0 ? gridSnap : 16);
+  const i = Math.floor(((beat - start) * divisions) / beats + EPS) + 1;
+  if (i >= divisions) return start + beats;
+  return start + (i * beats) / divisions;
+}
+
+/**
+ * Shortest end for a long note starting at `start`: one step on the drawn
+ * grid (the measure's own division, time signature aware), and at least
+ * `minLength` beats. With snapping off, one local grid step.
+ */
+export function minLongNoteEnd(
+  start: number,
+  gridSnap: number,
+  timeSignatures?: Map<number, number>,
+  gridSnapOverrides?: Map<number, number>,
+  minLength = 0,
+  snapped = true,
+): number {
+  if (!snapped) return start + Math.max(gridStepAt(start, gridSnap, timeSignatures, gridSnapOverrides), minLength);
+  let end = nextGridLineAfter(start, gridSnap, timeSignatures, gridSnapOverrides);
+  for (let guard = 0; end < start + minLength - 1e-9 && guard < 100000; guard++) {
+    end = nextGridLineAfter(end, gridSnap, timeSignatures, gridSnapOverrides);
+  }
+  return end;
+}

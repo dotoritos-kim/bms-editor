@@ -1,3 +1,4 @@
+import { measureFractionToBeat } from './editor/measureGrid';
 /**
  * EditorPlayback
  *
@@ -20,6 +21,8 @@ export interface PlaybackKeysoundPlayer {
 
 /** Playback options */
 export interface EditorPlaybackOptions {
+  /** #xxx02 measure lengths (BPM change positions depend on them) */
+  timeSignatures?: Map<number, number>;
   /** Keysound player */
   player: PlaybackKeysoundPlayer;
   /** Note array */
@@ -49,11 +52,12 @@ export interface BpmEvent {
 export function buildBeatToTimeMap(
   bpmChanges: BMSBpmChange[],
   baseBpm: number,
+  timeSignatures?: Map<number, number>,
 ): BpmEvent[] {
   const events: BpmEvent[] = [{ beat: 0, bpm: baseBpm }];
 
   for (const change of bpmChanges) {
-    const beat = change.measure * 4 + change.fraction * 4;
+    const beat = measureFractionToBeat(change.measure, change.fraction, timeSignatures);
     events.push({ beat, bpm: change.bpm });
   }
 
@@ -133,6 +137,7 @@ export class EditorPlayback {
     this.bpmEvents = buildBeatToTimeMap(
       options.bpmChanges,
       options.baseBpm,
+      options.timeSignatures,
     );
 
     // Sort by beat

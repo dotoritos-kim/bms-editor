@@ -51,7 +51,7 @@ export type { BmsChartInfo, UseBmsChartOptions, UseBmsChartState, UseBmsChartCon
 export { generateLaneConfig, getLaneIds, getDpSplitIndex } from './chart';
 
 // Grid snapping (the grid the editor draws: per measure, time-signature aware)
-export { snapBeatToMeasureGrid, gridStepAt, measureSpanAt } from './chart/editor/measureGrid';
+export { snapBeatToMeasureGrid, gridStepAt, measureSpanAt, measureStartBeat, measureFractionToBeat, nextGridLineAfter, minLongNoteEnd } from './chart/editor/measureGrid';
 export type { MeasureSpan } from './chart/editor/measureGrid';
 export type { LaneConfig } from './chart';
 

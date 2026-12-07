@@ -48,9 +48,9 @@ function defaultBeatScaleForKeyMode(keyMode: string): number {
   return 20;
 }
 import { NoteHeightContext, useNoteHeight, getBgmLaneId, isBgmLaneId, bgmLaneIdToChannel } from './editor/editorUtils';
-import { snapBeatToMeasureGrid } from './editor/measureGrid';
+import { snapBeatToMeasureGrid, minLongNoteEnd, measureFractionToBeat } from './editor/measureGrid';
 import { LanesRenderer, MeasureLinesRenderer, BpmMarkersRenderer, StopMarkersRenderer, CurrentMeasureHighlight } from './editor/gridRenderers';
-import { NotesRenderer, HoverPreview, RubberBandRect, DragGhostNotes, NotePassEffect, EditorJudgmentLine } from './editor/noteRenderers';
+import { NotesRenderer, HoverPreview, RubberBandRect, DragGhostNotes, NotePassEffect, EditorJudgmentLine, SnapLockLine } from './editor/noteRenderers';
 import {
   sortNotesByBeat, lowerBoundByBeat, upperBoundByBeat, findClosestNoteByBeat,
   noteHitHalfHeight, shortNoteHandleRange, findClosestLongNoteEnd, findLongNoteBodyAt,
@@ -446,6 +446,33 @@ function EditorCanvas({
     [lanes, offsetX, beatScale, gridSnap, snapEnabled, timeSignatures, gridSnapOverrides]
   );
 
+  /** Snapping is active right now (option on, Shift not held). */
+  const isSnapping = () => snapEnabled && !shiftHeldRef.current;
+
+  /** Shortest end of a long note drawn from `start` (one step of the drawn grid). */
+  const lnMinEnd = useCallback(
+    (start: number) => minLongNoteEnd(start, gridSnap, timeSignatures, gridSnapOverrides, 0, snapEnabled && !shiftHeldRef.current),
+    [gridSnap, timeSignatures, gridSnapOverrides, snapEnabled]
+  );
+
+  /**
+   * Note the drag was started on. The move is snapped so that THIS note lands
+   * on the drawn grid; the others keep their offset from it. Snapping the
+   * pointer and the press point separately moved the note by a grid-to-grid
+   * delta, which put it between lines when the press point snapped to a
+   * different line than the note, or the target measure has another grid.
+   */
+  const dragAnchorRef = useRef<{ beat: number; laneId: string } | null>(null);
+  const dragBeatDelta = useCallback(
+    (fromWorldY: number, toWorldY: number) => {
+      const raw = (toWorldY - fromWorldY) / beatScale;
+      const anchor = dragAnchorRef.current;
+      if (!anchor || !(snapEnabled && !shiftHeldRef.current)) return raw;
+      return snapBeatToMeasureGrid(anchor.beat + raw, gridSnap, timeSignatures, gridSnapOverrides) - anchor.beat;
+    },
+    [beatScale, snapEnabled, gridSnap, timeSignatures, gridSnapOverrides]
+  );
+
   const lastHoverWorldRef = useRef<{ x: number; y: number } | null>(null);
   refreshHoverRef.current = () => {
     const world = lastHoverWorldRef.current;
@@ -647,12 +674,14 @@ function EditorCanvas({
   const resizeEndBeat = useCallback(
     (worldY: number, note: EditableBMSNote): number | undefined => {
       const rawEnd = (worldY - noteHeight / 2) / beatScale;
-      const end = (snapEnabled && !shiftHeldRef.current)
+      const snapped = snapEnabled && !shiftHeldRef.current;
+      const end = snapped
         ? snapBeatToMeasureGrid(rawEnd, gridSnap, timeSignatures, gridSnapOverrides)
         : rawEnd;
-      const minLength = Math.max(4 / gridSnap, 0.25);
-      if (end < note.beat + minLength / 2) return undefined;
-      return Math.max(end, note.beat + minLength);
+      // Shortest long note = one step of the grid drawn at the head
+      const minEnd = minLongNoteEnd(note.beat, gridSnap, timeSignatures, gridSnapOverrides, 0, snapped);
+      if (end < note.beat + (minEnd - note.beat) / 2) return undefined;
+      return Math.max(end, minEnd);
     },
     [noteHeight, beatScale, snapEnabled, gridSnap, timeSignatures, gridSnapOverrides]
   );
@@ -740,10 +769,9 @@ function EditorCanvas({
       }
 
       if (isDragging && dragStart && (activeTool === 'move' || activeTool === 'select')) {
-        const { beat: startBeat } = worldToLaneBeat(dragStart.x, dragStart.y);
         const target = constrainDragPoint(world, clientX, clientY);
-        const { column: dragColumn, beat: dragBeat } = worldToLaneBeat(target.x, target.y);
-        const beatDelta = dragBeat - startBeat;
+        const { column: dragColumn } = worldToLaneBeat(target.x, target.y);
+        const beatDelta = dragBeatDelta(dragStart.y, target.y);
         const startLaneIdx = lanes.findIndex((l) => { const relX = dragStart.x - offsetX; return relX >= l.x && relX < l.x + l.width; });
         const endLaneIdx = lanes.findIndex((l) => l.id === dragColumn);
         const columnDelta = endLaneIdx >= 0 && startLaneIdx >= 0 ? endLaneIdx - startLaneIdx : 0;
@@ -752,12 +780,14 @@ function EditorCanvas({
 
       // LN drag creation: update endBeat as user drags
       if (lnDragCreate && dragStart) {
-        const minEnd = lnDragCreate.startBeat + Math.max(4 / gridSnap, 0.25);
+        const minEnd = lnMinEnd(lnDragCreate.startBeat);
         setLnDragCreate((prev) => prev ? { ...prev, currentEndBeat: Math.max(beat, minEnd) } : null);
       }
 
       // Snap guideline: find nearest existing note beat in same column (viewport only)
-      if (column && (activeTool === 'addNote' || activeTool === 'move' || (activeTool === 'select' && isDragging))) {
+      // Grid snapping decides the position, so a "nearest note" line would
+      // point at a row the note does not go to. Show it for free placement only.
+      if (column && !isSnapping() && (activeTool === 'addNote' || activeTool === 'move' || (activeTool === 'select' && isDragging))) {
         const rawBeat = world.y / beatScale;
         const tolerance = 16 / beatScale; // 16px snap range
         let nearest: number | null = null;
@@ -778,7 +808,7 @@ function EditorCanvas({
         setSnapGuideBeat(null);
       }
     },
-    [screenToWorld, worldToLaneBeat, isDragging, dragStart, rubberBand, activeTool, lanes, offsetX, resizing, notes, sortedNotes, beatScale, gridSnap, totalHeight, onNoteHover, findNoteAtPosition, pressTargetAt, resizeEndBeat, gl.domElement, lnDragCreate, constrainDragPoint, snapEnabled]
+    [screenToWorld, worldToLaneBeat, isDragging, dragStart, rubberBand, activeTool, lanes, offsetX, resizing, notes, sortedNotes, beatScale, gridSnap, totalHeight, onNoteHover, findNoteAtPosition, pressTargetAt, resizeEndBeat, gl.domElement, lnDragCreate, constrainDragPoint, snapEnabled, dragBeatDelta, lnMinEnd]
   );
 
   const handlePointerDown = useCallback(
@@ -796,8 +826,9 @@ function EditorCanvas({
         if (clickedNote && !selectedNotes.has(clickedNote.id)) onNoteSelect([clickedNote.id]);
         return;
       }
-      const startNoteDrag = (ids: string[]) => {
+      const startNoteDrag = (ids: string[], anchor: EditableBMSNote) => {
         dragNoteIdsRef.current = ids;
+        dragAnchorRef.current = { beat: anchor.beat, laneId: anchor.column ?? getBgmLaneId(anchor) };
         pressClientRef.current = { x: clientX, y: clientY };
         dragAxisRef.current = null;
         setIsDragging(true);
@@ -816,11 +847,11 @@ function EditorCanvas({
               onNoteSelect([clickedNote.id], true);
             } else if (selectedNotes.has(clickedNote.id)) {
               // DAW-style: dragging a selected note moves the whole selection
-              startNoteDrag(Array.from(selectedNotes));
+              startNoteDrag(Array.from(selectedNotes), clickedNote);
             } else {
               // Press on an unselected note selects it and can drag it right away
               onNoteSelect([clickedNote.id]);
-              startNoteDrag([clickedNote.id]);
+              startNoteDrag([clickedNote.id], clickedNote);
             }
           } else {
             // Double-click empty space → edit nearby stop/bpm event
@@ -832,9 +863,9 @@ function EditorCanvas({
             if (isDblClick) {
               const rawBeat = world.y / beatScale;
               const tol = 8 / beatScale;
-              const existingStop = stopEvents?.find((s) => Math.abs(s.measure * 4 + s.fraction * 4 - rawBeat) < tol);
+              const existingStop = stopEvents?.find((s) => Math.abs(measureFractionToBeat(s.measure, s.fraction, timeSignatures) - rawBeat) < tol);
               if (existingStop && onStopEditRequest) { onStopEditRequest(existingStop); break; }
-              const existingBpm = bpmChanges?.find((c) => Math.abs(c.measure * 4 + c.fraction * 4 - rawBeat) < tol);
+              const existingBpm = bpmChanges?.find((c) => Math.abs(measureFractionToBeat(c.measure, c.fraction, timeSignatures) - rawBeat) < tol);
               if (existingBpm && onBpmEditRequest) { onBpmEditRequest(existingBpm); break; }
             }
 
@@ -850,7 +881,7 @@ function EditorCanvas({
           if (isLN && tryStartLongNoteResize(world.x, world.y, clientX, clientY, true)) break;
           if (isLN) {
             // Start LN drag creation — finalized on pointerUp
-            setLnDragCreate({ startBeat: beat, column, currentEndBeat: beat + Math.max(4 / gridSnap, 0.25) });
+            setLnDragCreate({ startBeat: beat, column, currentEndBeat: lnMinEnd(beat) });
             setDragStart({ x: world.x, y: world.y });
           } else {
             // measure/fraction are recalculated tick-based in store.addNote
@@ -875,7 +906,7 @@ function EditorCanvas({
           } else if (stopEvents && onStopDelete) {
             const rawBeat = world.y / beatScale;
             const stopClickTolerance = 8 / beatScale;
-            const existingStop = stopEvents.find((s) => Math.abs(s.measure * 4 + s.fraction * 4 - rawBeat) < stopClickTolerance);
+            const existingStop = stopEvents.find((s) => Math.abs(measureFractionToBeat(s.measure, s.fraction, timeSignatures) - rawBeat) < stopClickTolerance);
             if (existingStop) onStopDelete(existingStop);
           }
           break;
@@ -886,10 +917,10 @@ function EditorCanvas({
           const clickedNote = findNoteAtPosition(world.x, world.y);
           if (clickedNote) {
             if (selectedNotes.has(clickedNote.id)) {
-              startNoteDrag(Array.from(selectedNotes));
+              startNoteDrag(Array.from(selectedNotes), clickedNote);
             } else {
               onNoteSelect([clickedNote.id]);
-              startNoteDrag([clickedNote.id]);
+              startNoteDrag([clickedNote.id], clickedNote);
             }
           }
           break;
@@ -902,7 +933,7 @@ function EditorCanvas({
         case 'bpm': {
           const rawBeat = world.y / beatScale;
           const clickTolerance = 2 / beatScale;
-          const existingBpm = bpmChanges?.find((c) => Math.abs(c.measure * 4 + c.fraction * 4 - rawBeat) < clickTolerance);
+          const existingBpm = bpmChanges?.find((c) => Math.abs(measureFractionToBeat(c.measure, c.fraction, timeSignatures) - rawBeat) < clickTolerance);
           if (existingBpm && onBpmEditRequest) onBpmEditRequest(existingBpm);
           else if (onBpmRequest) onBpmRequest(beat);
           else if (onBpmChange) onBpmChange(beat, baseBpm || 120);
@@ -911,14 +942,14 @@ function EditorCanvas({
         case 'stop': {
           const rawBeat = world.y / beatScale;
           const stopClickTolerance = 8 / beatScale;
-          const existingStop = stopEvents?.find((s) => Math.abs(s.measure * 4 + s.fraction * 4 - rawBeat) < stopClickTolerance);
+          const existingStop = stopEvents?.find((s) => Math.abs(measureFractionToBeat(s.measure, s.fraction, timeSignatures) - rawBeat) < stopClickTolerance);
           if (existingStop && onStopEditRequest) onStopEditRequest(existingStop);
           else if (onStopRequest) onStopRequest(beat);
           break;
         }
       }
     },
-    [activeTool, screenToWorld, worldToLaneBeat, findNoteAtPosition, tryStartLongNoteResize, selectedNotes, selectedNoteType, currentKeysound, baseBpm, beatScale, totalBeats, gridSnap, bpmChanges, onNoteAdd, onNoteDelete, onNoteSelect, onBpmChange, onBpmRequest, onBpmEditRequest, onStopRequest, onStopEditRequest, onStopDelete, stopEvents, onKeysoundAssign]
+    [activeTool, screenToWorld, worldToLaneBeat, findNoteAtPosition, tryStartLongNoteResize, selectedNotes, selectedNoteType, currentKeysound, baseBpm, beatScale, totalBeats, gridSnap, bpmChanges, onNoteAdd, onNoteDelete, onNoteSelect, onBpmChange, onBpmRequest, onBpmEditRequest, onStopRequest, onStopEditRequest, onStopDelete, stopEvents, onKeysoundAssign, lnMinEnd, timeSignatures]
   );
 
   // Pointer released outside the canvas: the R3F group never sees the
@@ -955,7 +986,7 @@ function EditorCanvas({
       // LN drag creation finalize
       if (lnDragCreate) {
         const { startBeat, column: lnColumn, currentEndBeat } = lnDragCreate;
-        const minEnd = startBeat + Math.max(4 / gridSnap, 0.25);
+        const minEnd = lnMinEnd(startBeat);
         const finalEndBeat = Math.max(currentEndBeat, minEnd);
         onNoteAdd({
           beat: startBeat, measure: 0, fraction: 0,
@@ -1009,15 +1040,15 @@ function EditorCanvas({
       // Below the drag threshold the press was just a click (selection only)
       if (isDragging && dragStart && dragIds.length > 0 && pointerTravel >= DRAG_THRESHOLD_PX) {
         const world = constrainDragPoint(screenToWorld(clientX, clientY), clientX, clientY);
-        const { column: newColumn, beat: newBeat } = worldToLaneBeat(world.x, world.y);
-        const { column: startColumn, beat: startBeat } = worldToLaneBeat(dragStart.x, dragStart.y);
+        const { column: newColumn } = worldToLaneBeat(world.x, world.y);
+        const { column: startColumn } = worldToLaneBeat(dragStart.x, dragStart.y);
         if (newColumn && startColumn) {
           const startIsBgm = isBgmLaneId(startColumn);
           const endIsBgm = isBgmLaneId(newColumn);
 
           if (!startIsBgm && endIsBgm) {
             // Playable → BGM: convert note type (beat shift only, no column delta)
-            const beatDelta = newBeat - startBeat;
+            const beatDelta = dragBeatDelta(dragStart.y, world.y);
             if (Math.abs(beatDelta) > 0.01) {
               onNoteMove(dragIds, { beat: beatDelta }, gridSnap);
             }
@@ -1033,7 +1064,7 @@ function EditorCanvas({
             }
           } else if (startIsBgm && !endIsBgm) {
             // BGM → Playable: convert note type
-            const beatDelta = newBeat - startBeat;
+            const beatDelta = dragBeatDelta(dragStart.y, world.y);
             if (Math.abs(beatDelta) > 0.01) {
               onNoteMove(dragIds, { beat: beatDelta }, gridSnap);
             }
@@ -1047,7 +1078,7 @@ function EditorCanvas({
             }
           } else {
             // Normal move within same type
-            const beatDelta = newBeat - startBeat;
+            const beatDelta = dragBeatDelta(dragStart.y, world.y);
             const startLaneIdx = lanes.findIndex((l) => l.id === startColumn);
             const endLaneIdx = lanes.findIndex((l) => l.id === newColumn);
             const colDelta = endLaneIdx - startLaneIdx;
@@ -1060,8 +1091,30 @@ function EditorCanvas({
 
       setIsDragging(false); setDragStart(null); setDragDelta(null);
     },
-    [isDragging, dragStart, screenToWorld, worldToLaneBeat, onNoteMove, onNoteUpdate, onNotesConvert, rubberBand, resizing, notes, gridSnap, findNotesInRect, onNoteSelect, lanes, lnDragCreate, currentKeysound, onNoteAdd, resizeEndBeat, constrainDragPoint]
+    [isDragging, dragStart, screenToWorld, worldToLaneBeat, onNoteMove, onNoteUpdate, onNotesConvert, rubberBand, resizing, notes, gridSnap, findNotesInRect, onNoteSelect, lanes, lnDragCreate, currentKeysound, onNoteAdd, resizeEndBeat, constrainDragPoint, dragBeatDelta, lnMinEnd]
   );
+
+  // While dragging notes, drawing a long note or moving its end: mark the grid
+  // line the result locks to (same white line as the add-note hover preview).
+  const laneLockLine = (laneId: string | undefined, beat: number) => {
+    const lane = laneId ? lanes.find((l) => l.id === laneId) : undefined;
+    if (!lane) return null;
+    return <SnapLockLine x={offsetX + lane.x + lane.width / 2} y={beat * beatScale} width={lane.width} />;
+  };
+  let gestureLockLine: React.ReactNode = null;
+  if (isSnapping()) {
+    if (lnDragCreate) {
+      gestureLockLine = laneLockLine(lnDragCreate.column, lnDragCreate.currentEndBeat);
+    } else if (resizing && dragDelta) {
+      const note = notes.find((n) => n.id === resizing.noteId);
+      if (note) gestureLockLine = laneLockLine(note.column ?? getBgmLaneId(note), resizing.startEndBeat + dragDelta.beatDelta);
+    } else if (isDragging && dragDelta && dragAnchorRef.current) {
+      const anchor = dragAnchorRef.current;
+      const idx = lanes.findIndex((l) => l.id === anchor.laneId);
+      const target = idx >= 0 ? lanes[idx + (dragDelta.columnDelta ?? 0)] : undefined;
+      gestureLockLine = laneLockLine(target?.id ?? anchor.laneId, anchor.beat + dragDelta.beatDelta);
+    }
+  }
 
   return (
     <group onPointerMove={handlePointerMove} onPointerDown={handlePointerDown} onPointerUp={handlePointerUp}>
@@ -1083,6 +1136,10 @@ function EditorCanvas({
           <meshBasicMaterial color={activeTool === 'stop' ? '#ff4444' : '#44aaff'} transparent opacity={0.6} />
         </mesh>
       )}
+      {(activeTool === 'stop' || activeTool === 'bpm') && hoverPosition?.snapped && (
+        <SnapLockLine x={0} y={hoverPosition.beat * beatScale} width={totalWidth} />
+      )}
+      {gestureLockLine}
       {/* Snap guideline — horizontal line at nearest note beat */}
       {snapGuideBeat !== null && (
         <mesh position={[0, snapGuideBeat * beatScale, 6]}>
@@ -1117,8 +1174,8 @@ function EditorCanvas({
       {isDragging && dragDelta && selectedNotes.size > 0 && (
         <DragGhostNotes notes={notes} selectedNotes={selectedNotes} lanes={lanes} beatScale={beatScale} offsetX={offsetX} beatDelta={dragDelta.beatDelta} columnDelta={dragDelta.columnDelta} />
       )}
-      {bpmChanges && <BpmMarkersRenderer bpmChanges={bpmChanges} beatScale={beatScale} totalWidth={totalWidth} scrollBeat={scrollBeat} viewportBeats={viewportBeats} />}
-      {stopEvents && stopEvents.length > 0 && <StopMarkersRenderer stopEvents={stopEvents} beatScale={beatScale} totalWidth={totalWidth} scrollBeat={scrollBeat} viewportBeats={viewportBeats} />}
+      {bpmChanges && <BpmMarkersRenderer bpmChanges={bpmChanges} beatScale={beatScale} totalWidth={totalWidth} scrollBeat={scrollBeat} viewportBeats={viewportBeats} timeSignatures={timeSignatures} />}
+      {stopEvents && stopEvents.length > 0 && <StopMarkersRenderer stopEvents={stopEvents} beatScale={beatScale} totalWidth={totalWidth} scrollBeat={scrollBeat} viewportBeats={viewportBeats} timeSignatures={timeSignatures} />}
       {scrollBeatImperativeRef && (
         <>
           <EditorJudgmentLine scrollBeatImperativeRef={scrollBeatImperativeRef} beatScale={beatScale} totalWidth={totalWidth} />

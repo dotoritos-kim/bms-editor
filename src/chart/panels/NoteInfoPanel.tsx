@@ -12,6 +12,7 @@ import { cn } from '../../utils';
 import { useI18n } from '../../i18n';
 import type { EditableBMSNote, BMSBpmChange, BMSStopEvent } from '@rhythm-archive/bms-core';
 import type { GridSnap } from '../NoteChartEditor';
+import { measureFractionToBeat } from '../editor/measureGrid';
 
 interface NoteInfoPanelProps {
   /** List of selected notes */
@@ -22,6 +23,8 @@ interface NoteInfoPanelProps {
   bpmChanges: BMSBpmChange[];
   /** STOP event list */
   stopEvents: BMSStopEvent[];
+  /** #xxx02 measure lengths (BPM/STOP positions depend on them) */
+  timeSignatures?: Map<number, number>;
   /** Initial BPM */
   initialBpm: number;
   /** Current grid snap setting */
@@ -44,11 +47,12 @@ function beatToSeconds(
   initialBpm: number,
   bpmChanges: BMSBpmChange[],
   stopEvents: BMSStopEvent[],
+  timeSignatures?: Map<number, number>,
 ): number {
   // Sort BPM changes by beat position
   const bpmEvents = bpmChanges
     .map((c) => ({
-      beat: c.measure * 4 + c.fraction * 4,
+      beat: measureFractionToBeat(c.measure, c.fraction, timeSignatures),
       bpm: c.bpm,
     }))
     .sort((a, b) => a.beat - b.beat);
@@ -56,7 +60,7 @@ function beatToSeconds(
   // Sort STOP events by beat position
   const stopEvts = stopEvents
     .map((s) => ({
-      beat: s.measure * 4 + s.fraction * 4,
+      beat: measureFractionToBeat(s.measure, s.fraction, timeSignatures),
       durationBeats: s.duration / 48, // #STOP is in 1/192 whole notes = 1/48 beat (matches bms-core Timing)
     }))
     .sort((a, b) => a.beat - b.beat);
@@ -149,6 +153,7 @@ export const NoteInfoPanel = React.memo(function NoteInfoPanel({
   wavDefinitions,
   bpmChanges,
   stopEvents,
+  timeSignatures,
   initialBpm,
   gridSnap,
   onAddKeysoundLayer,
@@ -179,14 +184,14 @@ export const NoteInfoPanel = React.memo(function NoteInfoPanel({
         ? t('panels.noteInfo.values.silentKeysound')
         : `${singleNote.keysound}${wavFilename ? ` → ${wavFilename}` : ''}`;
 
-    const timeSeconds = beatToSeconds(singleNote.beat, initialBpm, bpmChanges, stopEvents);
+    const timeSeconds = beatToSeconds(singleNote.beat, initialBpm, bpmChanges, stopEvents, timeSignatures);
     const onGrid = isOnGrid(singleNote.beat, gridSnap);
 
     const hasLongNote = singleNote.endBeat !== undefined;
     let lnEndTime: number | undefined;
     let lnLength: number | undefined;
     if (hasLongNote && singleNote.endBeat !== undefined) {
-      lnEndTime = beatToSeconds(singleNote.endBeat, initialBpm, bpmChanges, stopEvents);
+      lnEndTime = beatToSeconds(singleNote.endBeat, initialBpm, bpmChanges, stopEvents, timeSignatures);
       lnLength = singleNote.endBeat - singleNote.beat;
     }
 
@@ -198,7 +203,7 @@ export const NoteInfoPanel = React.memo(function NoteInfoPanel({
       lnEndTime,
       lnLength,
     };
-  }, [singleNote, wavDefinitions, bpmChanges, stopEvents, initialBpm, gridSnap, t]);
+  }, [singleNote, wavDefinitions, bpmChanges, stopEvents, timeSignatures, initialBpm, gridSnap, t]);
 
   // Multi-selection summary info
   const multiSummary = useMemo(() => {

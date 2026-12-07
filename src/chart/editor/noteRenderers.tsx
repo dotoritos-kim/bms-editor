@@ -697,7 +697,7 @@ export const HoverPreview = React.memo(function HoverPreview({
  * Bright line on the grid line the hover preview is locked to, so it is
  * obvious which line a click will place on (and that snapping is active).
  */
-function SnapLockLine({ x, y, width }: { x: number; y: number; width: number }) {
+export function SnapLockLine({ x, y, width }: { x: number; y: number; width: number }) {
   // Scales with the note thickness (like the notes and grab zones). A fixed
   // 1-unit line fell below a pixel and faded out at some positions.
   const thickness = Math.max(1.5, useNoteHeight() * 0.4);

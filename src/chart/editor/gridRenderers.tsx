@@ -11,6 +11,7 @@ import type { KeyMode } from '../NoteChartViewer';
 import { getLaneBackground, getDpSplitIndex, type LaneConfig } from '../laneConfig';
 import type { GridSnap } from './types';
 import { _dummy, _color } from './editorUtils';
+import { measureFractionToBeat } from './measureGrid';
 
 // Measure line color constants
 const MEASURE_LINE_COLOR = new THREE.Color('#6666aa');
@@ -430,8 +431,11 @@ export const BpmMarkersRenderer = React.memo(function BpmMarkersRenderer({
   totalWidth,
   scrollBeat,
   viewportBeats,
+  timeSignatures,
 }: {
   bpmChanges: BMSBpmChange[];
+  /** #xxx02 measure lengths: marker positions depend on them */
+  timeSignatures?: Map<number, number>;
   beatScale: number;
   totalWidth: number;
   scrollBeat: number;
@@ -445,12 +449,12 @@ export const BpmMarkersRenderer = React.memo(function BpmMarkersRenderer({
     if (!geometry) return;
     const positions: number[] = [];
     for (const change of bpmChanges) {
-      const y = (change.measure * 4 + change.fraction * 4) * beatScale;
+      const y = (measureFractionToBeat(change.measure, change.fraction, timeSignatures)) * beatScale;
       positions.push(-halfWidth, y, 5, halfWidth, y, 5);
     }
     geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
     geometry.computeBoundingSphere();
-  }, [bpmChanges, beatScale, halfWidth]);
+  }, [bpmChanges, beatScale, halfWidth, timeSignatures]);
 
   const buffer = viewportBeats * 0.5;
   const minBeat = scrollBeat - buffer;
@@ -458,11 +462,11 @@ export const BpmMarkersRenderer = React.memo(function BpmMarkersRenderer({
   const visibleLabels = useMemo(() => {
     return bpmChanges
       .map((change) => {
-        const beat = change.measure * 4 + change.fraction * 4;
+        const beat = measureFractionToBeat(change.measure, change.fraction, timeSignatures);
         return { beat, y: beat * beatScale, bpm: change.bpm };
       })
       .filter((l) => l.beat >= minBeat && l.beat <= maxBeat);
-  }, [bpmChanges, beatScale, minBeat, maxBeat]);
+  }, [bpmChanges, beatScale, minBeat, maxBeat, timeSignatures]);
 
   const bpmTextLabels = useMemo(
     () => visibleLabels.map((l) => ({ y: l.y, text: `BPM ${l.bpm}` })),
@@ -493,8 +497,10 @@ export const StopMarkersRenderer = React.memo(function StopMarkersRenderer({
   totalWidth,
   scrollBeat,
   viewportBeats,
+  timeSignatures,
 }: {
   stopEvents: BMSStopEvent[];
+  timeSignatures?: Map<number, number>;
   beatScale: number;
   totalWidth: number;
   scrollBeat: number;
@@ -508,12 +514,12 @@ export const StopMarkersRenderer = React.memo(function StopMarkersRenderer({
     if (!geometry) return;
     const positions: number[] = [];
     for (const stop of stopEvents) {
-      const y = (stop.measure * 4 + stop.fraction * 4) * beatScale;
+      const y = (measureFractionToBeat(stop.measure, stop.fraction, timeSignatures)) * beatScale;
       positions.push(-halfWidth, y, 5, halfWidth, y, 5);
     }
     geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
     geometry.computeBoundingSphere();
-  }, [stopEvents, beatScale, halfWidth]);
+  }, [stopEvents, beatScale, halfWidth, timeSignatures]);
 
   const buffer = viewportBeats * 0.5;
   const minBeat = scrollBeat - buffer;
@@ -521,12 +527,12 @@ export const StopMarkersRenderer = React.memo(function StopMarkersRenderer({
   const visibleLabels = useMemo(() => {
     return stopEvents
       .map((stop) => {
-        const beat = stop.measure * 4 + stop.fraction * 4;
+        const beat = measureFractionToBeat(stop.measure, stop.fraction, timeSignatures);
         const durationBeats = stop.duration / 48; // 1/192 whole note = 1/48 beat
         return { beat, y: beat * beatScale, label: `STOP ${durationBeats.toFixed(2)}b` };
       })
       .filter((l) => l.beat >= minBeat && l.beat <= maxBeat);
-  }, [stopEvents, beatScale, minBeat, maxBeat]);
+  }, [stopEvents, beatScale, minBeat, maxBeat, timeSignatures]);
 
   const stopTextLabels = useMemo(
     () => visibleLabels.map((l) => ({ y: l.y, text: l.label })),
